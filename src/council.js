@@ -14,6 +14,7 @@ const {
   createDefaultRunner,
 } = require('./runtime');
 const {
+  MASTER_AGENTS,
   SPECIALIST_AGENTS,
   STATE_LIMITS,
   getDataRoot,
@@ -25,6 +26,8 @@ const {
   formatProjectOverlaySnippet,
   scoreDomains,
 } = require('./citizens');
+const { createSeatRegistry } = require('./seats');
+const { saveReceipt } = require('./receipts');
 
 const APPROVAL_BOUNDARY = 'Approval boundary: think, critique, and synthesize freely, but never execute outward sends, payments, bookings, filings, signatures, or irreversible actions.';
 
@@ -50,6 +53,58 @@ function getCouncilThreadsFile(opts = {}) {
 function getCouncilHistoryFile(opts = {}) {
   return opts.councilHistoryFile || process.env.CIVILIZATION_COUNCIL_HISTORY_FILE ||
     path.join(getDataRoot(opts.dataDir), 'council-history.jsonl');
+}
+
+function getCouncilReceiptsDir(opts = {}) {
+  if (opts.persistReceipt === false) return '';
+  if (opts.receiptsDir) return path.resolve(opts.receiptsDir);
+  if (process.env.CIVILIZATION_RECEIPTS_DIR) return path.resolve(process.env.CIVILIZATION_RECEIPTS_DIR);
+  if (opts.persistReceipt === true) return path.join(getDataRoot(opts.dataDir), 'receipts');
+  return '';
+}
+
+function isSeatRegistry(value) {
+  return Boolean(
+    value &&
+    typeof value === 'object' &&
+    typeof value.select === 'function' &&
+    typeof value.get === 'function' &&
+    typeof value.brief === 'function'
+  );
+}
+
+function resolveSeatRegistry({ seatRegistry, seats, includeDefaultSeats = false, seatsFile } = {}) {
+  if (seatRegistry) {
+    if (!isSeatRegistry(seatRegistry)) {
+      throw new Error('Invalid seatRegistry: expected an object from createSeatRegistry()');
+    }
+    return seatRegistry;
+  }
+  if (seats !== undefined && seats !== null) {
+    if (isSeatRegistry(seats)) return seats;
+    if (Array.isArray(seats)) {
+      return createSeatRegistry({ seats, includeDefaults: Boolean(includeDefaultSeats) });
+    }
+    if (seats === 'default' || seats === true) {
+      return createSeatRegistry();
+    }
+    throw new Error('Invalid seats option: pass a seat array, "default", or a createSeatRegistry() instance');
+  }
+  const file = seatsFile || process.env.CIVILIZATION_SEATS_FILE;
+  if (file) {
+    const parsed = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
+    if (Array.isArray(parsed)) {
+      return createSeatRegistry({ seats: parsed, includeDefaults: Boolean(includeDefaultSeats) });
+    }
+    if (parsed && Array.isArray(parsed.seats)) {
+      return createSeatRegistry({
+        seats: parsed.seats,
+        includeDefaults: parsed.includeDefaults !== undefined ? Boolean(parsed.includeDefaults) : Boolean(includeDefaultSeats),
+      });
+    }
+    throw new Error(`Invalid seats file format: ${file}`);
+  }
+  return null;
 }
 
 function parseExplicitCouncilAgents(text) {
@@ -401,6 +456,13 @@ function createDiscordMirror({ webhookUrl, fetchImpl = globalThis.fetch, silent 
 async function runCouncil(topic, {
   agents,
   defaultAgents,
+  seats,
+  seatRegistry,
+  includeDefaultSeats = false,
+  seatsFile,
+  receiptsDir,
+  persistReceipt,
+  receiptId,
   room = false,
   requestId = '',
   continueThreadId = '',
@@ -416,8 +478,11 @@ async function runCouncil(topic, {
   ...opts
 } = {}) {
   process.env.ALLOW_METERED_API = '0';
-  const parsedSummon = parseExplicitCouncilAgents(topic);
-  const rawTopic = parsedSummon.explicitAgents.length && parsedSummon.cleanTopic
+  const registry = resolveSeatRegistry({ seatRegistry, seats, includeDefaultSeats, seatsFile });
+  const parsedSummon = registry
+    ? { explicitAgents: registry.parseSummons(topic), cleanTopic: String(topic || '').trim() }
+    : parseExplicitCouncilAgents(topic);
+  const rawTopic = !registry && parsedSummon.explicitAgents.length && parsedSummon.cleanTopic
     ? parsedSummon.cleanTopic
     : topic;
   const cleanTopic = clampText(rawTopic, 500);
@@ -446,17 +511,36 @@ async function runCouncil(topic, {
   }
 
   let participants;
-  const requestedAgents = Array.isArray(agents) && agents.length
-    ? agents
-    : (parsedSummon.explicitAgents.length ? parsedSummon.explicitAgents : defaultAgents);
-  if (requestedAgents && requestedAgents.length) {
-    const norm = [...new Set(requestedAgents.map(normalizeAgentId))];
-    const specs = norm.filter(a => a !== 'orchestrator');
-    participants = specs.length || room
-      ? [...specs.slice(0, room ? 5 : 4), 'orchestrator']
-      : selectCouncilParticipants(cleanTopic, { maxAgents: 4 });
+  const seatCap = room ? 5 : 4;
+  if (registry) {
+    const explicitInput = Array.isArray(agents) && agents.length ? agents : null;
+    let selectedSeats;
+    if (explicitInput) {
+      selectedSeats = [...new Set(
+        explicitInput
+          .map(id => String(id || '').trim().toLowerCase())
+          .filter(id => id !== 'orchestrator' && Boolean(registry.get(id)))
+      )].slice(0, seatCap);
+      if (!selectedSeats.length) {
+        selectedSeats = registry.select(topic, { max: seatCap });
+      }
+    } else {
+      selectedSeats = registry.select(topic, { max: seatCap });
+    }
+    participants = [...new Set([...selectedSeats, 'orchestrator'])];
   } else {
-    participants = selectCouncilParticipants(cleanTopic, { maxAgents: 4 });
+    const requestedAgents = Array.isArray(agents) && agents.length
+      ? agents
+      : (parsedSummon.explicitAgents.length ? parsedSummon.explicitAgents : defaultAgents);
+    if (requestedAgents && requestedAgents.length) {
+      const norm = [...new Set(requestedAgents.map(normalizeAgentId))];
+      const specs = norm.filter(a => a !== 'orchestrator');
+      participants = specs.length || room
+        ? [...specs.slice(0, room ? 5 : 4), 'orchestrator']
+        : selectCouncilParticipants(cleanTopic, { maxAgents: 4 });
+    } else {
+      participants = selectCouncilParticipants(cleanTopic, { maxAgents: 4 });
+    }
   }
   const specialists = participants.filter(a => a !== 'orchestrator');
 
@@ -470,6 +554,7 @@ async function runCouncil(topic, {
       specialists,
       maxRounds: Math.max(1, Math.min(2, Math.round(Number(maxRounds) || 2))),
       explicitSummon: parsedSummon.explicitAgents,
+      ...(registry ? { seatRegistry: true } : {}),
     };
   }
 
@@ -533,9 +618,16 @@ async function runCouncil(topic, {
 
   // Round 1: independent positions in parallel.
   const round1Posts = await Promise.all(specialists.map(async agentId => {
-    const state = loadAgentState(agentId, opts);
-    const snippet = formatStateSnippet(agentId, { ...opts, maxChars: 360 });
-    const projectSnippet = normProjectSlug ? formatProjectOverlaySnippet(normProjectSlug, agentId, { ...opts, maxChars: 260 }) : '';
+    const seat = registry ? registry.get(agentId) : null;
+    const state = seat ? null : loadAgentState(agentId, opts);
+    const label = seat ? seat.label : state.label;
+    const persona = seat ? (seat.persona || seat.lens) : state.persona;
+    const snippet = seat
+      ? registry.brief(agentId, { maxChars: 360 })
+      : formatStateSnippet(agentId, { ...opts, maxChars: 360 });
+    const projectSnippet = normProjectSlug && MASTER_AGENTS.includes(agentId)
+      ? formatProjectOverlaySnippet(normProjectSlug, agentId, { ...opts, maxChars: 260 })
+      : '';
     const prompt = [
       `Council topic: ${cleanTopic}`,
       context,
@@ -546,7 +638,7 @@ async function runCouncil(topic, {
     ].filter(Boolean).join('\n\n');
 
     const raw = await execFn(prompt, {
-      system: `You are ${state.label} (${state.persona}) on the Agent Council. ${APPROVAL_BOUNDARY} Zero emojis. Whole numbers only.`,
+      system: `You are ${label} (${persona}) on the Agent Council. ${APPROVAL_BOUNDARY} Zero emojis. Whole numbers only.`,
       maxTokens: 240,
       agent: agentId,
       round: 1,
@@ -555,7 +647,7 @@ async function runCouncil(topic, {
     return {
       round: 1,
       agent: agentId,
-      label: state.label,
+      label,
       text: clampText(raw, 650),
       at: new Date().toISOString(),
     };
@@ -576,7 +668,10 @@ async function runCouncil(topic, {
   } else if (specialists.length && clampedRounds >= 2) {
     const r1Digest = round1Posts.map(p => `${p.label} (${p.agent}): ${clampText(p.text, 240)}`).join('\n');
     const round2Posts = await Promise.all(specialists.map(async agentId => {
-      const state = loadAgentState(agentId, opts);
+      const seat = registry ? registry.get(agentId) : null;
+      const state = seat ? null : loadAgentState(agentId, opts);
+      const label = seat ? seat.label : state.label;
+      const persona = seat ? (seat.persona || seat.lens) : state.persona;
       const prompt = [
         `Council Round 2 cross-examination on: ${cleanTopic}`,
         context,
@@ -584,7 +679,7 @@ async function runCouncil(topic, {
         'Respond in 2-3 sharp lines: directly address the strongest counter-argument from another specialist and state whether you hold or revise your stance.',
       ].filter(Boolean).join('\n\n');
       const raw = await execFn(prompt, {
-        system: `You are ${state.label} (${state.persona}). ${APPROVAL_BOUNDARY} Zero emojis. Whole numbers only.`,
+        system: `You are ${label} (${persona}). ${APPROVAL_BOUNDARY} Zero emojis. Whole numbers only.`,
         maxTokens: 200,
         agent: agentId,
         round: 2,
@@ -593,7 +688,7 @@ async function runCouncil(topic, {
       return {
         round: 2,
         agent: agentId,
-        label: state.label,
+        label,
         text: clampText(raw, 520),
         at: new Date().toISOString(),
       };
@@ -646,15 +741,35 @@ async function runCouncil(topic, {
   thread.messages.push(verdictMessage);
 
   const saved = persistCouncilThread(thread, previous?.id, opts);
+  const resolvedReceiptsDir = getCouncilReceiptsDir({ receiptsDir, persistReceipt, dataDir: opts.dataDir });
+  let receipt = null;
+  if (resolvedReceiptsDir) {
+    receipt = saveReceipt(resolvedReceiptsDir, {
+      id: receiptId || saved.id,
+      topic: cleanTopic,
+      seats: specialists.length ? specialists : participants,
+      rounds: thread.rounds.map(post => ({
+        round: post.round,
+        seat: post.agent,
+        stance: classifyStancePolarity(post.text),
+        text: post.text,
+      })),
+      consensus: Boolean(thread.consensusShortCircuited),
+      outcome: verdict.recommended_move || verdict.summary || '',
+    });
+  }
   await emit({ ...verdictMessage, thread: saved });
 
   for (const agentId of participants) {
-    incrementAgentStat(agentId, 'council_debates', 1, opts);
-    incrementAgentStat(agentId, 'runs', 1, opts);
+    if (MASTER_AGENTS.includes(agentId)) {
+      incrementAgentStat(agentId, 'council_debates', 1, opts);
+      incrementAgentStat(agentId, 'runs', 1, opts);
+    }
   }
 
   if (normProjectSlug) {
     for (const post of round1Posts) {
+      if (!MASTER_AGENTS.includes(post.agent)) continue;
       const firstLine = clampText(String(post.text || '').replace(/^STANCE:\s*\w+\s*/i, ''), STATE_LIMITS.projectFocusMaxChars);
       if (firstLine) {
         updateProjectOverlay(normProjectSlug, post.agent, {
@@ -673,13 +788,15 @@ async function runCouncil(topic, {
     updateProjectOverlay(normProjectSlug, 'orchestrator', orchPatch, opts);
   }
 
-  return saved;
+  return receipt ? { ...saved, receipt } : saved;
 }
 
 module.exports = {
   APPROVAL_BOUNDARY,
   getCouncilThreadsFile,
   getCouncilHistoryFile,
+  getCouncilReceiptsDir,
+  resolveSeatRegistry,
   parseExplicitCouncilAgents,
   selectCouncilParticipants,
   classifyStancePolarity,

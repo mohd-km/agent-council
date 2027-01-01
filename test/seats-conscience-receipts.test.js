@@ -86,3 +86,145 @@ test('debate receipts persist to disk, reload and detect tampering', () => {
   assert.throws(() => civ.saveReceipt(dir, { topic: '', seats: [], rounds: [] }), /needs a topic/);
   assert.deepEqual(civ.listReceipts(path.join(dir, 'missing')), []);
 });
+
+test('runCouncil uses default seats when requested and keeps default fallback intact', async () => {
+  const dir = tmp();
+  const seenAgents = [];
+  const runner = async (_prompt, meta) => {
+    seenAgents.push({ agent: meta.agent, kind: meta.kind, round: meta.round });
+    if (meta.kind === 'verdict') {
+      return JSON.stringify({
+        consensus: 'Proceed with bounded rollout.',
+        key_disagreement: 'None material.',
+        recommended_move: 'Ship WAL mode.',
+        next_action: 'Enable in staging.',
+        summary: 'Ship WAL mode in staging.',
+      });
+    }
+    return 'STANCE: PROCEED\nEvidence supports this move.';
+  };
+
+  const legacyThread = await civ.runCouncil('@research @build Should we adopt SQLite WAL mode?', {
+    dataDir: dir,
+    runner,
+  });
+  assert.equal(legacyThread.status, 'completed');
+  assert.deepEqual(legacyThread.specialists, ['research', 'build']);
+  assert.equal(legacyThread.receipt, undefined);
+
+  seenAgents.length = 0;
+  const defaultSeatThread = await civ.runCouncil('@Memory @Build Should we revisit our caching lesson?', {
+    dataDir: dir,
+    seats: 'default',
+    runner,
+  });
+  assert.equal(defaultSeatThread.status, 'completed');
+  assert.deepEqual(defaultSeatThread.specialists, ['memory', 'build']);
+  assert.equal(defaultSeatThread.consensusShortCircuited, true);
+  assert.ok(seenAgents.some(call => call.agent === 'memory' && call.kind === 'stance'));
+  assert.ok(seenAgents.some(call => call.agent === 'build' && call.kind === 'stance'));
+});
+
+test('runCouncil runs custom seat registry and persists verifiable SHA-256 receipts', async () => {
+  const dir = tmp();
+  const receiptsDir = path.join(dir, 'receipts');
+  const registry = civ.createSeatRegistry({
+    includeDefaults: true,
+    seats: [
+      {
+        id: 'safety',
+        label: 'Safety',
+        lens: 'What is the worst realistic failure mode?',
+        persona: 'Incident reviewer who prioritizes blast radius.',
+        keywords: ['failure', 'incident', 'rollback', 'outage'],
+      },
+    ],
+  });
+
+  const prompts = [];
+  const runner = async (prompt, meta) => {
+    prompts.push({ agent: meta.agent, round: meta.round, kind: meta.kind, prompt });
+    if (meta.kind === 'verdict') {
+      return JSON.stringify({
+        consensus: 'Run rollback drill before shipping.',
+        key_disagreement: 'Safety wants a delay while Build wants to ship.',
+        recommended_move: 'Ship after rollback drill passes.',
+        next_action: 'Schedule Friday morning drill.',
+        summary: 'Ship after rollback drill passes.',
+      });
+    }
+    if (meta.agent === 'safety') {
+      return 'STANCE: REJECT\nUnverified rollback path creates outage risk.';
+    }
+    return 'STANCE: PROCEED\nBuild is tested and ready to ship.';
+  };
+
+  const thread = await civ.runCouncil('@Build @Safety Should we ship on Friday?', {
+    dataDir: dir,
+    seatRegistry: registry,
+    receiptsDir,
+    runner,
+  });
+
+  assert.equal(thread.status, 'completed');
+  assert.deepEqual(thread.specialists, ['build', 'safety']);
+  assert.equal(thread.consensusShortCircuited, false);
+  assert.ok(prompts.some(p => p.agent === 'safety' && p.round === 1 && p.prompt.includes('What is the worst realistic failure mode?')));
+  assert.ok(prompts.some(p => p.agent === 'safety' && p.round === 2));
+
+  // Verify custom seat did not inflate orchestrator debate count.
+  const orchState = civ.loadAgentState('orchestrator', { dataDir: dir });
+  assert.equal(orchState.stats.council_debates, 1);
+
+  // Verify SHA-256 receipt persistence and tamper detection.
+  assert.ok(thread.receipt && thread.receipt.id === thread.id);
+  assert.deepEqual(civ.listReceipts(receiptsDir), [thread.id]);
+  const loaded = civ.loadReceipt(receiptsDir, thread.id);
+  assert.equal(civ.verifyReceipt(loaded), true);
+  assert.deepEqual(loaded.seats, ['build', 'safety']);
+  assert.equal(loaded.consensus, false);
+  assert.equal(loaded.rounds.length, 4);
+  loaded.outcome = 'Tampered outcome';
+  assert.equal(civ.verifyReceipt(loaded), false);
+});
+
+test('runCouncil supports seats array, CIVILIZATION_SEATS_FILE and persistReceipt default directory', async () => {
+  const dir = tmp();
+  const seatsFile = path.join(dir, 'seats.json');
+  fs.writeFileSync(seatsFile, JSON.stringify([
+    { id: 'editor', label: 'Editor', lens: 'Is this clear to a stranger?', keywords: ['copy', 'clarity'] },
+  ]));
+
+  const runner = async (_prompt, meta) => {
+    if (meta.kind === 'verdict') {
+      return JSON.stringify({
+        consensus: 'Clarity check complete.',
+        key_disagreement: 'None.',
+        recommended_move: 'Publish draft.',
+        next_action: 'Review final wording.',
+        summary: 'Publish draft.',
+      });
+    }
+    return 'STANCE: PROCEED\nClear enough for readers.';
+  };
+
+  const prevSeatsEnv = process.env.CIVILIZATION_SEATS_FILE;
+  process.env.CIVILIZATION_SEATS_FILE = seatsFile;
+  try {
+    const dry = await civ.runCouncil('Check copy clarity', { dataDir: dir, dryRun: true });
+    assert.equal(dry.seatRegistry, true);
+    assert.deepEqual(dry.specialists, ['editor']);
+
+    const thread = await civ.runCouncil('Check copy clarity', {
+      dataDir: dir,
+      persistReceipt: true,
+      runner,
+    });
+    const defaultReceiptsDir = path.join(dir, 'receipts');
+    assert.deepEqual(civ.listReceipts(defaultReceiptsDir), [thread.id]);
+    assert.equal(civ.verifyReceipt(civ.loadReceipt(defaultReceiptsDir, thread.id)), true);
+  } finally {
+    if (prevSeatsEnv === undefined) delete process.env.CIVILIZATION_SEATS_FILE;
+    else process.env.CIVILIZATION_SEATS_FILE = prevSeatsEnv;
+  }
+});

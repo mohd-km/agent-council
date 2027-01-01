@@ -64,7 +64,17 @@ const team = civ.createSeatRegistry({
 
 team.select('@Build @Safety Can we ship on Friday?'); // ['build', 'safety']
 team.select('Compare the benchmark evidence');        // ['research']
+
+// Pass the registry (or seats: 'default' / a seat array) directly into runCouncil
+const thread = await civ.runCouncil('@Build @Safety Can we ship on Friday?', {
+  dataDir: './.civilization',
+  seatRegistry: team,
+  receiptsDir: './.civilization/receipts',
+  demo: true,
+});
 ```
+
+Omitting `seats` and `seatRegistry` preserves the default citizen runtime behavior. You can also configure seats via `CIVILIZATION_SEATS_FILE` and receipt persistence via `CIVILIZATION_RECEIPTS_DIR` or `persistReceipt: true`.
 
 ## Playbook conscience and the evolution ledger
 
@@ -100,6 +110,8 @@ Copy `.env.example` to `.env` and export the values you want. Every setting is o
 | `CIVILIZATION_STATE_DIR`, `CIVILIZATION_PROJECTS_DIR`, `CIVILIZATION_DEPARTMENTS_DIR` | Override single folders. |
 | `CIVILIZATION_EVENTS_FILE` | Execution trail the nightly reflection reads. |
 | `CIVILIZATION_COUNCIL_THREADS_FILE`, `CIVILIZATION_COUNCIL_HISTORY_FILE` | Where debate threads are stored. |
+| `CIVILIZATION_SEATS_FILE` | Optional JSON file defining seats for `runCouncil`. |
+| `CIVILIZATION_RECEIPTS_DIR` | Optional folder where `runCouncil` persists SHA-256 debate receipts. |
 | `CIVILIZATION_QUOTA_FILE` | Quota snapshot that gates swarm levels. |
 | `CIVILIZATION_LLM_URL`, `CIVILIZATION_LLM_MODEL` | Local or free OpenAI-compatible server. |
 | `ALLOW_METERED_API` | Stays `0`. Metered calls are off. |
