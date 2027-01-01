@@ -5,6 +5,9 @@ const citizens = require('./citizens');
 const personas = require('./personas');
 const council = require('./council');
 const swarms = require('./swarms');
+const seats = require('./seats');
+const conscience = require('./conscience');
+const receipts = require('./receipts');
 
 function getCivilizationOverview(opts = {}) {
   const agents = citizens.loadAllAgentStates(opts);
@@ -53,5 +56,8 @@ module.exports = {
   ...personas,
   ...council,
   ...swarms,
+  ...seats,
+  ...conscience,
+  ...receipts,
   getCivilizationOverview,
 };

@@ -1,7 +1,7 @@
 {
   "name": "agent-council",
   "version": "1.0.0",
-  "description": "Unified 5-layer multi-agent runtime: stateful citizens, persona rollback tuning, 2-round council, 4-level adaptive swarms, and cross-process locking.",
+  "description": "Configurable agent council with distinct cognitive lenses, a self-learning playbook conscience, disk-persisted debate receipts, adaptive swarms and cross-process locking.",
   "main": "src/index.js",
   "bin": {
     "agent-council": "bin/agent-council.js"
@@ -16,6 +16,8 @@
     "agent-swarms",
     "stateful-agents",
     "kv-cache",
+    "playbook",
+    "debate-receipts",
     "node"
   ],
   "author": "Mohammed KM",
