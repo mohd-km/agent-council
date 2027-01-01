@@ -45,7 +45,7 @@ const DOMAIN_KEYWORDS = {
     /\b(build|code|architecture|architect|api|backend|frontend|pwa|app|ui|ux|deploy|systemd|daemon|database|schema|refactor|debug|test|latency|infra|server|script|repo|github|mcp|hardware|firmware|prototype)\b/i,
   ],
   network: [
-    /\b(network|outreach|linkedin|email|cold|warm intro|founder|vc|investor|hiring|job|career|recruiter|partner|partnership|pitch|positioning|story|customer|interview|sales|reply|contact|mentor)\b/i,
+    /\b(network|warm intro|founder|vc|investor|community|partner|partnership|pitch|positioning|story|customer|interview|sales|reply|contact|mentor)\b/i,
   ],
   operations: [
     /\b(operations|ops|finance|budget|cost|margin|pricing|revenue|tax|invoice|legal|contract|nda|sow|compliance|vendor|supplier|fulfillment|shipping|unit economics|cash|roi|risk|downside|document)\b/i,

@@ -19,7 +19,7 @@ const QUICK_DOUBT_RX = /^(?:(?:hey|hi|ok|okay|please|quick(?:ly)?)\s+)*(?:quick 
 
 const EXPLICIT_MULTI_AGENT_RX = /\b(red[- ]?team|stress[- ]?test|weigh options|go\/no-go|go or no-go|build vs buy|buy vs build|big bet|high[- ]?stakes|architecture decision|multi[- ]?angle|council debate|ask council)\b/i;
 
-const STRATEGIC_DECISION_RX = /\b(should i|whether to|trade-?offs?|dilemma|strategic|strategy|venture|business model|pricing model|market entry|pivot|career decision)\b/i;
+const STRATEGIC_DECISION_RX = /\b(should i|whether to|trade-?offs?|dilemma|strategic|strategy|venture|business model|pricing model|market entry|pivot)\b/i;
 
 const PARALLEL_SWARM_SIGNALS = [
   /\b(in parallel|simultaneously|at the same time|both .+ and .+|across all|across multiple|multiple repos|multiple apps|disjoint|independent workstreams|fan out|batch)\b/i,
